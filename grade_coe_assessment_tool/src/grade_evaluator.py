@@ -153,6 +153,12 @@ class GradeEvaluator:
     
     def find_studies_with_treatments(self) -> pd.DataFrame:
         """Organize data of studies and corresponding treatment groups"""
+        # meta_result 的研究标签是 studlab（2026 管线对跨年研究加年份后缀，
+        # 如 "Roth 2024"），ROB 权重匹配必须按 studlab 对齐，否则高风险权重恒为 0
+        if 'studlab' in self.original_data.columns:
+            df = self.original_data[['studlab', 'treatment', 'ROB']].drop_duplicates()
+            df = df.rename(columns={'studlab': 'study'})
+            return df
         return self.original_data[['study', 'treatment', 'ROB']].drop_duplicates()
     
     def precompute_sample_sizes_and_ois(self) -> dict:
@@ -926,307 +932,184 @@ class GradeEvaluator:
         return grade_results
     
     def find_most_contributing_loop(self, arm1: str, arm2: str, grade_results: pd.DataFrame) -> dict:
-        """Find the most contributing first-order loop (supports triangles and quadrilaterals)"""
-        # Get all directly compared intervention pairs
-        direct_comparisons = grade_results[pd.notna(grade_results['No_of_study']) & (grade_results['No_of_study'] > 0)]
-        direct_comparisons = direct_comparisons[['Arm_1', 'Arm_2', 'Sample_size']]
-        
-        # All possible nodes
-        all_nodes = pd.unique(pd.concat([direct_comparisons['Arm_1'], direct_comparisons['Arm_2']]))
-        
-        # Remove the two nodes of the current comparison to get potential bridge nodes
-        potential_bridges = [node for node in all_nodes if node != arm1 and node != arm2]
-        
-        max_sample_size = 0
-        best_path = None
-        best_bridge = None
-        best_path_type = None  # Record if it's a triangle or quadrilateral
-        
-        # First try triangular paths (original logic)
-        for bridge in potential_bridges:
-            # Check arm1-bridge connection
-            arm1_bridge_rows = direct_comparisons[
-                ((direct_comparisons['Arm_1'] == arm1) & (direct_comparisons['Arm_2'] == bridge)) |
-                ((direct_comparisons['Arm_1'] == bridge) & (direct_comparisons['Arm_2'] == arm1))
-            ]
-            
-            # Check bridge-arm2 connection
-            bridge_arm2_rows = direct_comparisons[
-                ((direct_comparisons['Arm_1'] == bridge) & (direct_comparisons['Arm_2'] == arm2)) |
-                ((direct_comparisons['Arm_1'] == arm2) & (direct_comparisons['Arm_2'] == bridge))
-            ]
-            
-            if len(arm1_bridge_rows) > 0 and len(bridge_arm2_rows) > 0:
-                # Extract and convert sample size to numeric
-                arm1_bridge_sample_str = arm1_bridge_rows.iloc[0]['Sample_size']
-                bridge_arm2_sample_str = bridge_arm2_rows.iloc[0]['Sample_size']
-                
-                # Extract numeric part
-                arm1_bridge_sample = int(re.sub(r'[^0-9]', '', str(arm1_bridge_sample_str)) or 0)
-                bridge_arm2_sample = int(re.sub(r'[^0-9]', '', str(bridge_arm2_sample_str)) or 0)
-                
-                # Calculate total sample size
-                total_sample_size = arm1_bridge_sample + bridge_arm2_sample
-                
-                # Update best path
-                if total_sample_size > max_sample_size:
-                    max_sample_size = total_sample_size
-                    best_bridge = bridge
-                    
-                    # Format path
-                    path1 = f"{arm1} - {bridge}"
-                    path2 = f"{bridge} - {arm2}"
-                    best_path = f"{path1}; {path2}"
-                    best_path_type = "triangle"
-        
-        # If no triangular path found, try quadrilateral path
-        if best_path is None:
-            # Look for quadrilateral path: arm1 - bridge1 - bridge2 - arm2
-            for bridge1 in potential_bridges:
-                for bridge2 in potential_bridges:
-                    if bridge1 == bridge2:
-                        continue
-                    
-                    # Check arm1-bridge1 connection
-                    arm1_bridge1_rows = direct_comparisons[
-                        ((direct_comparisons['Arm_1'] == arm1) & (direct_comparisons['Arm_2'] == bridge1)) |
-                        ((direct_comparisons['Arm_1'] == bridge1) & (direct_comparisons['Arm_2'] == arm1))
-                    ]
-                    
-                    # Check bridge1-bridge2 connection
-                    bridge1_bridge2_rows = direct_comparisons[
-                        ((direct_comparisons['Arm_1'] == bridge1) & (direct_comparisons['Arm_2'] == bridge2)) |
-                        ((direct_comparisons['Arm_1'] == bridge2) & (direct_comparisons['Arm_2'] == bridge1))
-                    ]
-                    
-                    # Check bridge2-arm2 connection
-                    bridge2_arm2_rows = direct_comparisons[
-                        ((direct_comparisons['Arm_1'] == bridge2) & (direct_comparisons['Arm_2'] == arm2)) |
-                        ((direct_comparisons['Arm_1'] == arm2) & (direct_comparisons['Arm_2'] == bridge2))
-                    ]
-                    
-                    if len(arm1_bridge1_rows) > 0 and len(bridge1_bridge2_rows) > 0 and len(bridge2_arm2_rows) > 0:
-                        # Extract and convert sample size to numeric
-                        arm1_bridge1_sample_str = arm1_bridge1_rows.iloc[0]['Sample_size']
-                        bridge1_bridge2_sample_str = bridge1_bridge2_rows.iloc[0]['Sample_size']
-                        bridge2_arm2_sample_str = bridge2_arm2_rows.iloc[0]['Sample_size']
-                        
-                        # Extract numeric part
-                        arm1_bridge1_sample = int(re.sub(r'[^0-9]', '', str(arm1_bridge1_sample_str)) or 0)
-                        bridge1_bridge2_sample = int(re.sub(r'[^0-9]', '', str(bridge1_bridge2_sample_str)) or 0)
-                        bridge2_arm2_sample = int(re.sub(r'[^0-9]', '', str(bridge2_arm2_sample_str)) or 0)
-                        
-                        # Calculate total sample size
-                        total_sample_size = arm1_bridge1_sample + bridge1_bridge2_sample + bridge2_arm2_sample
-                        
-                        # Update best path
-                        if total_sample_size > max_sample_size:
-                            max_sample_size = total_sample_size
-                            best_bridge = [bridge1, bridge2]  # Store two bridge nodes
-                            
-                            # Format path
-                            path1 = f"{arm1} - {bridge1}"
-                            path2 = f"{bridge1} - {bridge2}"
-                            path3 = f"{bridge2} - {arm2}"
-                            best_path = f"{path1}; {path2}; {path3}"
-                            best_path_type = "quadrilateral"
-        
-        return {
-            "path": best_path,
-            "total_sample": max_sample_size,
-            "bridge": best_bridge,
-            "path_type": best_path_type
-        }
+        """Find the most contributing first-order loop (supports paths of 2-6 hops).
+
+        Path components are restricted to comparisons with direct evidence
+        (No_of_study > 0). Among all simple paths from arm1 to arm2 the one with
+        the largest total sample size (sum of component design sample sizes) wins.
+        """
+        direct = grade_results[pd.notna(grade_results['No_of_study']) & (grade_results['No_of_study'] > 0)]
+
+        def sample_of(a, b):
+            rows = direct[((direct['Arm_1'] == a) & (direct['Arm_2'] == b)) |
+                          ((direct['Arm_1'] == b) & (direct['Arm_2'] == a))]
+            if len(rows) == 0:
+                return None
+            return int(re.sub(r'[^0-9]', '', str(rows.iloc[0]['Sample_size'])) or 0)
+
+        # 邻接表（排除 arm1-arm2 直接边本身：间接路径必须≥2跳）
+        adj = {}
+        for _, row in direct.iterrows():
+            a, b = row['Arm_1'], row['Arm_2']
+            if {a, b} == {arm1, arm2}:
+                continue
+            adj.setdefault(a, set()).add(b)
+            adj.setdefault(b, set()).add(a)
+
+        # 第一步：BFS 求最短跳数
+        min_hops = None
+        if arm1 in adj and arm2 in adj:
+            from collections import deque
+            q = deque([(arm1, 0)])
+            seen = {arm1}
+            while q:
+                cur, d = q.popleft()
+                if cur == arm2:
+                    min_hops = d
+                    break
+                for nb in adj.get(cur, ()):
+                    if nb not in seen:
+                        seen.add(nb)
+                        q.append((nb, d + 1))
+
+        # 第二步：在最短跳数内找总样本量最大的简单路径
+        best = {"total": -1, "path_nodes": None}
+
+        def dfs(cur, target, path_nodes, seen, max_hops):
+            if len(path_nodes) - 1 > max_hops:
+                return
+            if cur == target and len(path_nodes) >= 3:
+                total = 0
+                ok = True
+                for x, y in zip(path_nodes[:-1], path_nodes[1:]):
+                    s = sample_of(x, y)
+                    if s is None:
+                        ok = False
+                        break
+                    total += s
+                if ok and total > best["total"]:
+                    best["total"] = total
+                    best["path_nodes"] = list(path_nodes)
+                return
+            for nb in sorted(adj.get(cur, ())):
+                if nb not in seen:
+                    seen.add(nb)
+                    path_nodes.append(nb)
+                    dfs(nb, target, path_nodes, seen, max_hops)
+                    path_nodes.pop()
+                    seen.discard(nb)
+
+        if min_hops is not None and min_hops >= 2:
+            dfs(arm1, arm2, [arm1], {arm1}, min_hops)
+
+        if best["path_nodes"] is None:
+            return {"path": None, "total_sample": 0, "path_nodes": None}
+
+        nodes = best["path_nodes"]
+        loop_str = "; ".join(f"{x} - {y}" for x, y in zip(nodes[:-1], nodes[1:]))
+        return {"path": loop_str, "total_sample": best["total"],
+                "path_nodes": nodes, "path_type": f"{len(nodes)}-node"}
 
     def evaluate_indirect_evidence(self, grade_results: pd.DataFrame) -> pd.DataFrame:
-        """Evaluate indirect evidence (supports triangular and quadrilateral paths)"""
-        # First add new columns, but with initial empty values
-        if 'Certainty_of_evidence_for_arm3' not in grade_results.columns:
-            grade_results.insert(
-                grade_results.columns.get_loc('Certainty_of_evidence_for_arm2') + 1,
-                'Certainty_of_evidence_for_arm3',
-                pd.NA  # Initial value is empty
-            )
-        
+        """Evaluate indirect evidence (supports any simple path up to 6 hops)"""
+        # 按需插入 arm 列（最多 6 个组件）
+        for col_idx in range(3, 7):
+            col_name = f'Certainty_of_evidence_for_arm{col_idx}'
+            prev = f'Certainty_of_evidence_for_arm{col_idx - 1}'
+            if col_name not in grade_results.columns:
+                if prev in grade_results.columns:
+                    grade_results.insert(
+                        grade_results.columns.get_loc(prev) + 1,
+                        col_name, pd.NA)
+
+        def direct_rating_of(a, b):
+            rows = grade_results[((grade_results['Arm_1'] == a) & (grade_results['Arm_2'] == b)) |
+                                 ((grade_results['Arm_1'] == b) & (grade_results['Arm_2'] == a))]
+            if len(rows) == 0:
+                return None
+            v = rows.iloc[0]['Direct_rating_without_imprecision']
+            return v
+
         for i in range(len(grade_results)):
             arm1 = grade_results.loc[i, 'Arm_1']
             arm2 = grade_results.loc[i, 'Arm_2']
-            
-            # Check if Indirect_estimate has content (contains numbers)
+
             indirect_estimate = grade_results.loc[i, 'Indirect_estimate']
             has_indirect_estimate = False
-            
-            # Safely check if indirect_estimate is valid
             if pd.notna(indirect_estimate) and str(indirect_estimate) != "." and str(indirect_estimate) != "" and re.search(r'[0-9]', str(indirect_estimate)):
                 has_indirect_estimate = True
-            
-            # Perform evaluation as long as there is indirect comparison result
+
             if has_indirect_estimate:
                 print(f"Processing indirect evidence for row {i}: {arm1} vs {arm2}")
-                print(f"Indirect estimate: {indirect_estimate}")
-                
                 try:
-                    # Find the most contributing first-order loop
                     loop_info = self.find_most_contributing_loop(arm1, arm2, grade_results)
-                    
-                    # Fill in the most contributing first-order loop
                     grade_results.loc[i, 'First_order_loop_of_the_most_contribution'] = loop_info.get("path")
-                    
-                    # Get path type and bridge nodes
-                    path_type = loop_info.get("path_type")
-                    bridge_treatment = loop_info.get("bridge")
-                    
-                    # Initialize evidence ratings
-                    arm1_evidence = None
-                    arm2_evidence = None
-                    arm3_evidence = None
-                    
-                    if path_type == "triangle" and bridge_treatment:
-                        # Triangular path: arm1 - bridge - arm2
-                        # Find evidence rating for arm1 vs bridge
-                        arm1_rows = grade_results[
-                            ((grade_results['Arm_1'] == arm1) & (grade_results['Arm_2'] == bridge_treatment)) |
-                            ((grade_results['Arm_1'] == bridge_treatment) & (grade_results['Arm_2'] == arm1))
-                        ]
-                        
-                        if len(arm1_rows) > 0:
-                            arm1_evidence = arm1_rows.iloc[0]['Direct_rating_without_imprecision']
-                        
-                        # Find evidence rating for arm2 vs bridge
-                        arm2_rows = grade_results[
-                            ((grade_results['Arm_1'] == arm2) & (grade_results['Arm_2'] == bridge_treatment)) |
-                            ((grade_results['Arm_1'] == bridge_treatment) & (grade_results['Arm_2'] == arm2))
-                        ]
-                        
-                        if len(arm2_rows) > 0:
-                            arm2_evidence = arm2_rows.iloc[0]['Direct_rating_without_imprecision']
-                        
-                        # Triangular path does not require a third arm
-                        arm3_evidence = "Not available"
-                    
-                    elif path_type == "quadrilateral" and isinstance(bridge_treatment, list) and len(bridge_treatment) == 2:
-                        # Quadrilateral path: arm1 - bridge1 - bridge2 - arm2
-                        bridge1, bridge2 = bridge_treatment
-                        
-                        # Find evidence rating for arm1 vs bridge1
-                        arm1_rows = grade_results[
-                            ((grade_results['Arm_1'] == arm1) & (grade_results['Arm_2'] == bridge1)) |
-                            ((grade_results['Arm_1'] == bridge1) & (grade_results['Arm_2'] == arm1))
-                        ]
-                        
-                        if len(arm1_rows) > 0:
-                            arm1_evidence = arm1_rows.iloc[0]['Direct_rating_without_imprecision']
-                        
-                        # Find evidence rating for bridge1 vs bridge2
-                        arm2_rows = grade_results[
-                            ((grade_results['Arm_1'] == bridge1) & (grade_results['Arm_2'] == bridge2)) |
-                            ((grade_results['Arm_1'] == bridge2) & (grade_results['Arm_2'] == bridge1))
-                        ]
-                        
-                        if len(arm2_rows) > 0:
-                            arm2_evidence = arm2_rows.iloc[0]['Direct_rating_without_imprecision']
-                        
-                        # Find evidence rating for bridge2 vs arm2
-                        arm3_rows = grade_results[
-                            ((grade_results['Arm_1'] == bridge2) & (grade_results['Arm_2'] == arm2)) |
-                            ((grade_results['Arm_1'] == arm2) & (grade_results['Arm_2'] == bridge2))
-                        ]
-                        
-                        if len(arm3_rows) > 0:
-                            arm3_evidence = arm3_rows.iloc[0]['Direct_rating_without_imprecision']
-                    
-                    else:
-                        # If no suitable path found, fall back to using reference treatment
-                        if self.ref_treatment:
-                            # Find comparison between arm1 and reference treatment
-                            arm1_ref_rows = grade_results[
-                                ((grade_results['Arm_1'] == arm1) & (grade_results['Arm_2'] == self.ref_treatment)) |
-                                ((grade_results['Arm_1'] == self.ref_treatment) & (grade_results['Arm_2'] == arm1))
-                            ]
-                            
-                            if len(arm1_ref_rows) > 0:
-                                arm1_evidence = arm1_ref_rows.iloc[0]['Direct_rating_without_imprecision']
-                            
-                            # Find comparison between arm2 and reference treatment
-                            arm2_ref_rows = grade_results[
-                                ((grade_results['Arm_1'] == arm2) & (grade_results['Arm_2'] == self.ref_treatment)) |
-                                ((grade_results['Arm_1'] == self.ref_treatment) & (grade_results['Arm_2'] == arm2))
-                            ]
-                            
-                            if len(arm2_ref_rows) > 0:
-                                arm2_evidence = arm2_ref_rows.iloc[0]['Direct_rating_without_imprecision']
-                            
-                            arm3_evidence = "Not available"
-                    
-                    # Fill in results, ensuring they are not None
-                    grade_results.loc[i, 'Certainty_of_evidence_for_arm1'] = "Unrated" if arm1_evidence is None or pd.isna(arm1_evidence) else arm1_evidence
-                    grade_results.loc[i, 'Certainty_of_evidence_for_arm2'] = "Unrated" if arm2_evidence is None or pd.isna(arm2_evidence) else arm2_evidence
-                    grade_results.loc[i, 'Certainty_of_evidence_for_arm3'] = "Not available" if arm3_evidence is None or pd.isna(arm3_evidence) else arm3_evidence
-                    
-                    # Fill in Intransitivity
+
+                    nodes = loop_info.get("path_nodes")
+                    component_ratings = []
+                    if nodes:
+                        for x, y in zip(nodes[:-1], nodes[1:]):
+                            component_ratings.append(direct_rating_of(x, y))
+
+                    for ci, ev in enumerate(component_ratings, start=1):
+                        col = f'Certainty_of_evidence_for_arm{ci}'
+                        if col in grade_results.columns:
+                            grade_results.loc[i, col] = "Unrated" if ev is None or pd.isna(ev) else ev
+
                     grade_results.loc[i, 'Intransitivity'] = "Not serious"
-                    grade_results.loc[i, 'Reason_for_Intransitivity'] = "By default, INTRANSITIVITY is not severe. Please manually check for differences in basic characteristics between studies."
-                    
-                    # Fill in Indirect_rating_without_imprecision
-                    # Collect all valid evidence ratings
-                    valid_evidences = []
-                    for evidence in [arm1_evidence, arm2_evidence, arm3_evidence]:
-                        if evidence is not None and pd.notna(evidence) and evidence not in ["Unrated", "Not available"]:
-                            valid_evidences.append(evidence)
-                    
-                    if valid_evidences:
+                    if nodes and len(nodes) >= 5:
+                        grade_results.loc[i, 'Reason_for_Intransitivity'] = (
+                            "By default, INTRANSITIVITY is not severe. "
+                            f"Note: This is a {len(nodes)}-node path, which may have higher uncertainty. "
+                            "Please manually check for differences in basic characteristics between studies.")
+                    else:
+                        grade_results.loc[i, 'Reason_for_Intransitivity'] = (
+                            "By default, INTRANSITIVITY is not severe. Please manually check for differences in basic characteristics between studies.")
+
+                    valid_evidences = [ev for ev in component_ratings
+                                       if ev is not None and pd.notna(ev) and ev not in ["Unrated", "Not available"]]
+                    if not valid_evidences and not nodes:
+                        # 有间接估计但路径不可分解：保守记 Very low（与 1210 版行为一致）
+                        grade_results.loc[i, 'Certainty_of_evidence_for_arm1'] = "Unrated"
+                        grade_results.loc[i, 'Certainty_of_evidence_for_arm2'] = "Unrated"
+                        grade_results.loc[i, 'Indirect_rating_without_imprecision'] = "Very low"
+                    elif valid_evidences:
                         evidence_levels = ["High", "Moderate", "Low", "Very low"]
-                        
                         try:
-                            # Find the lowest evidence rating (highest index value)
-                            evidence_indices = [evidence_levels.index(evidence) for evidence in valid_evidences]
+                            evidence_indices = [evidence_levels.index(ev) for ev in valid_evidences]
                             lowest_rating_index = max(evidence_indices)
                             lower_rating = evidence_levels[lowest_rating_index]
-                            
-                            # Check Intransitivity, if "Serious", downgrade by one more level
                             if grade_results.loc[i, 'Intransitivity'] == "Serious":
                                 if lowest_rating_index < len(evidence_levels) - 1:
                                     lower_rating = evidence_levels[lowest_rating_index + 1]
-                            
                             grade_results.loc[i, 'Indirect_rating_without_imprecision'] = lower_rating
                         except ValueError:
-                            # Handle case where rating not found in list
                             grade_results.loc[i, 'Indirect_rating_without_imprecision'] = None
                     else:
                         grade_results.loc[i, 'Indirect_rating_without_imprecision'] = None
-                
+
                 except Exception as e:
                     print(f"Error in processing indirect evidence for row {i}: {e}")
                     grade_results.loc[i, 'First_order_loop_of_the_most_contribution'] = f"Error: {str(e)}"
-                    grade_results.loc[i, 'Certainty_of_evidence_for_arm1'] = "Error"
-                    grade_results.loc[i, 'Certainty_of_evidence_for_arm2'] = "Error"
-                    grade_results.loc[i, 'Certainty_of_evidence_for_arm3'] = "Error"
-            
-            # Note: If no indirect evidence, do not set Certainty_of_evidence_for_arm3, keep it empty (pd.NA)
-        
+
         return grade_results
 
-    
     def calculate_higher_rating(self, grade_results: pd.DataFrame) -> pd.DataFrame:
         """Calculate Higher_rating_of_direct_and_indirect_without_imprecision"""
         for i in range(len(grade_results)):
             direct_rating = grade_results.loc[i, 'Direct_rating_without_imprecision']
             indirect_rating = grade_results.loc[i, 'Indirect_rating_without_imprecision']
-            
+
             if pd.notna(direct_rating) and pd.notna(indirect_rating):
                 evidence_levels = ["High", "Moderate", "Low", "Very low"]
-                
                 try:
                     direct_level = evidence_levels.index(direct_rating)
                     indirect_level = evidence_levels.index(indirect_rating)
-                    
-                    # Choose the higher rating (lower index value)
-                    if direct_level <= indirect_level:  # When indices are the same, prefer direct_rating
+                    if direct_level <= indirect_level:
                         grade_results.loc[i, 'Higher_rating_of_direct_and_indirect_without_imprecision'] = direct_rating
                     else:
                         grade_results.loc[i, 'Higher_rating_of_direct_and_indirect_without_imprecision'] = indirect_rating
                 except ValueError:
-                    # Handle case where one or both ratings not in predefined list
                     if pd.notna(direct_rating):
                         grade_results.loc[i, 'Higher_rating_of_direct_and_indirect_without_imprecision'] = direct_rating
                     elif pd.notna(indirect_rating):
@@ -1235,7 +1118,7 @@ class GradeEvaluator:
                 grade_results.loc[i, 'Higher_rating_of_direct_and_indirect_without_imprecision'] = direct_rating
             elif pd.notna(indirect_rating):
                 grade_results.loc[i, 'Higher_rating_of_direct_and_indirect_without_imprecision'] = indirect_rating
-        
+
         return grade_results
 
     def evaluate_incoherence(self, grade_results: pd.DataFrame) -> pd.DataFrame:
@@ -1456,25 +1339,22 @@ class GradeEvaluator:
                     
                 else:
                     # Continuous outcomes (MD/SMD)
+                    # harmful_mid / benefit_mid 均为带符号阈值（如 +50 / -50），阈值跨越统一按 lo < t < hi 判定
                     null_value = 0
-                    
-                    # Determine threshold directions (assuming absolute values)
-                    harmful_sign = 1 if harmful_mid > 0 else -1
-                    benefit_sign = 1 if benefit_mid > 0 else -1
-                    
+
                     # Calculate 1.5x thresholds
                     harmful_threshold_1_5 = harmful_mid * 1.5
                     benefit_threshold_1_5 = benefit_mid * 1.5
-                    
+
                     # Check threshold crossing
                     def crosses_threshold(ci_l, ci_u, threshold):
-                        return (ci_l < threshold < ci_u) if threshold > 0 else (ci_u < threshold < ci_l)
-                
+                        return ci_l < threshold < ci_u
+
                 # Apply the appropriate crossing check
                 crosses_harmful_1_5 = crosses_threshold(ci_lower, ci_upper, harmful_threshold_1_5, harmful_dir) if self.data_type == "binary" else crosses_threshold(ci_lower, ci_upper, harmful_threshold_1_5)
                 crosses_benefit_1_5 = crosses_threshold(ci_lower, ci_upper, benefit_threshold_1_5, benefit_dir) if self.data_type == "binary" else crosses_threshold(ci_lower, ci_upper, benefit_threshold_1_5)
-                crosses_harmful = crosses_threshold(ci_lower, ci_upper, harmful_mid, harmful_dir) if self.data_type == "binary" else crosses_threshold(ci_lower, ci_upper, harmful_mid * harmful_sign)
-                crosses_benefit = crosses_threshold(ci_lower, ci_upper, benefit_mid, benefit_dir) if self.data_type == "binary" else crosses_threshold(ci_lower, ci_upper, benefit_mid * benefit_sign)
+                crosses_harmful = crosses_threshold(ci_lower, ci_upper, harmful_mid, harmful_dir) if self.data_type == "binary" else crosses_threshold(ci_lower, ci_upper, harmful_mid)
+                crosses_benefit = crosses_threshold(ci_lower, ci_upper, benefit_mid, benefit_dir) if self.data_type == "binary" else crosses_threshold(ci_lower, ci_upper, benefit_mid)
                 
                 # Evaluate crossing scenarios
                 if crosses_harmful_1_5 and crosses_benefit_1_5:
@@ -1635,13 +1515,16 @@ class GradeEvaluator:
     
     def _get_direct_studies_for_pair(self, arm1, arm2):
         """Get all study data for direct comparison of Arm1 vs Arm2 (including raw data for both groups)"""
+        # 按 studlab 判定"同一项研究同时含两臂"：跨年研究（如 Staudacher 2017/2024）
+        # 的 study 名相同但分属不同试验，按 study 匹配会把不同年份错误合并
+        id_col = 'studlab' if 'studlab' in self.original_data.columns else 'study'
         studies_with_both = set(
-            self.original_data[self.original_data['treatment'] == arm1]['study']
+            self.original_data[self.original_data['treatment'] == arm1][id_col]
         ) & set(
-            self.original_data[self.original_data['treatment'] == arm2]['study']
+            self.original_data[self.original_data['treatment'] == arm2][id_col]
         )
         return self.original_data[
-            self.original_data['study'].isin(studies_with_both) & 
+            self.original_data[id_col].isin(studies_with_both) &
             self.original_data['treatment'].isin([arm1, arm2])
         ]
 
